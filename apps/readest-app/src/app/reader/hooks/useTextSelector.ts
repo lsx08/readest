@@ -61,7 +61,10 @@ const INSTANT_HOLD_MOVE_PX = 10;
 // How far a pointer must travel before it counts as dragging a selection rather
 // than resting on it. A long press drifts a pixel or two, and taking that drift
 // for a drag let the long-press selection arm the corner turn by itself.
+// E-ink displays have slower touch response, so use a smaller threshold to be
+// more sensitive to dragging gestures and avoid premature selection release.
 const SELECTION_DRAG_SLOP_PX = 10;
+const SELECTION_DRAG_SLOP_PX_EINK = 5;
 // Ignore tiny pointer jitter, but preserve a deliberate double-click-drag even
 // when it only extends the selection into adjacent whitespace.
 const DOUBLE_CLICK_DRAG_MOVE_PX = 3;
@@ -692,7 +695,10 @@ export const useTextSelector = (
       dragOriginRef.current = now;
       return false;
     }
-    return Math.hypot(now.x - origin.x, now.y - origin.y) > SELECTION_DRAG_SLOP_PX;
+    // Use smaller threshold on e-ink to compensate for slower touch response
+    const viewSettings = getViewSettings(bookKey);
+    const threshold = viewSettings?.isEink ? SELECTION_DRAG_SLOP_PX_EINK : SELECTION_DRAG_SLOP_PX;
+    return Math.hypot(now.x - origin.x, now.y - origin.y) > threshold;
   };
 
   // A new gesture: nothing is a drag yet.

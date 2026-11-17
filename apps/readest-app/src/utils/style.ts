@@ -267,13 +267,32 @@ const getDarkModeLightBackgroundOverrides = (bg: string) => `
 
 const getEinkSelectionStyles = () => {
   return `
+    /* E-ink optimized selection: use wavy underline instead of solid background
+       to minimize screen refresh artifacts and ghosting. The large area of
+       solid black-on-white inversion causes frequent partial refreshes that
+       create visual noise on e-ink displays. A simple underline provides clear
+       visual feedback with minimal refresh area. */
     ::selection {
-      color: var(--theme-bg-color);
-      background: var(--theme-fg-color);
+      color: inherit !important;
+      background: transparent !important;
+      text-decoration: underline wavy !important;
+      text-decoration-color: var(--theme-fg-color) !important;
+      text-decoration-thickness: 2px !important;
     }
     ::-moz-selection {
-      color: var(--theme-bg-color);
-      background: var(--theme-fg-color);
+      color: inherit !important;
+      background: transparent !important;
+      text-decoration: underline wavy !important;
+      text-decoration-color: var(--theme-fg-color) !important;
+      text-decoration-thickness: 2px !important;
+    }
+    /* PDF text layer selection - override pdf.js's transparent AccentColor */
+    .textLayer ::selection {
+      color: inherit !important;
+      background: transparent !important;
+      text-decoration: underline wavy !important;
+      text-decoration-color: var(--theme-fg-color) !important;
+      text-decoration-thickness: 2px !important;
     }
   `;
 };

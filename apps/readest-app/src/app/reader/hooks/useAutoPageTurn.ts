@@ -7,7 +7,9 @@ const ZERO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
 
 // A signal must rest in a screen corner for this long before the page
 // auto-turns, so merely passing a corner mid-drag doesn't flip the page.
+// E-ink displays need shorter dwell time due to slower visual feedback.
 export const AUTO_TURN_DWELL_MS = 500;
+export const AUTO_TURN_DWELL_MS_EINK = 300;
 // The corner zone is a quarter-ellipse within this radius of the actual corner
 // (as a fraction of each axis). Kept tight so it is only the corner itself — a
 // larger/rectangular zone catches normal selections that end in the lower-right
@@ -182,6 +184,10 @@ export const useAutoPageTurn = (bookKey: string, contentInsets: Insets = ZERO_IN
 
   const armDwell = (corner: Corner) => {
     if (autoTurnTimer.current) return;
+    // Use shorter dwell time for e-ink to improve responsiveness
+    const viewSettings = getViewSettings(bookKey);
+    const dwellMs = viewSettings?.isEink ? AUTO_TURN_DWELL_MS_EINK : AUTO_TURN_DWELL_MS;
+
     autoTurnTimer.current = setTimeout(() => {
       autoTurnTimer.current = null;
       // Skip if a turn is already running or the signal left the corner.
@@ -195,7 +201,7 @@ export const useAutoPageTurn = (bookKey: string, contentInsets: Insets = ZERO_IN
         afterTurnSubs.current.forEach((cb) => cb(corner));
         isAutoTurning.current = false;
       });
-    }, AUTO_TURN_DWELL_MS);
+    }, dwellMs);
   };
 
   // Feed a corner detected from an input signal into the dwell state machine,

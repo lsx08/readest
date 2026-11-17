@@ -20,6 +20,10 @@ interface NoteEditorSheetProps {
  */
 const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({ value, onSave, onCancel }) => {
   const _ = useTranslation();
+  // On e-ink devices, start at full screen to avoid the need for manual dragging.
+  // The user can still swipe down to dismiss or use Cancel/Save buttons.
+  const isEInk = typeof window !== 'undefined' && window.__READEST_IS_EINK;
+
   return (
     <Dialog
       isOpen
@@ -28,9 +32,9 @@ const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({ value, onSave, onCanc
       // (Cancel, a swipe down or a tap outside close it) and no title spending
       // its few lines. The title still names the dialog for assistive tech.
       header={<></>}
-      // A third of the screen, resting on the keyboard: room for a few lines
-      // and Save/Cancel without burying the passage the note is about.
-      snapHeight={0.3}
+      // E-ink: full screen for easier typing. Normal screens: third height.
+      snapHeight={isEInk ? undefined : 0.3}
+      fullScreen={isEInk}
       aboveKeyboard
       dismissible
       contentClassName='px-0! mt-0! flex-1 min-h-0'

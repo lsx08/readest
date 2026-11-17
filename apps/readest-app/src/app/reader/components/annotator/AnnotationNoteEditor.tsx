@@ -31,6 +31,8 @@ const AnnotationNoteEditor: React.FC<AnnotationNoteEditorProps> = ({
 }) => {
   const _ = useTranslation();
   const [draftText, setDraftText] = useState(value);
+  // On e-ink devices, use larger buttons for easier tapping
+  const isEInk = typeof window !== 'undefined' && window.__READEST_IS_EINK;
 
   const save = () => onSave(draftText);
 
@@ -57,11 +59,26 @@ const AnnotationNoteEditor: React.FC<AnnotationNoteEditorProps> = ({
           autoFocus
         />
         <div
-          className={clsx('flex shrink-0 justify-end gap-3', isVertical && 'flex-col')}
+          className={clsx(
+            'flex shrink-0 justify-end',
+            isVertical ? 'flex-col gap-4' : 'gap-3',
+            // On e-ink, larger gaps and bigger touch targets
+            isEInk && 'gap-4',
+          )}
           dir='ltr'
         >
-          <TextButton onClick={onCancel}>{_('Cancel')}</TextButton>
-          <TextButton onClick={save}>{_('Save')}</TextButton>
+          <TextButton
+            onClick={onCancel}
+            className={isEInk ? 'min-h-[48px] min-w-[100px] text-base' : ''}
+          >
+            {_('Cancel')}
+          </TextButton>
+          <TextButton
+            onClick={save}
+            className={isEInk ? 'min-h-[48px] min-w-[100px] text-base' : ''}
+          >
+            {_('Save')}
+          </TextButton>
         </div>
       </div>
     </div>
