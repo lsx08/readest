@@ -3,6 +3,9 @@ docker/.env
 
 # dependencies
 /node_modules
+# pnpm content store：容器构建把 store-dir 落在仓库根（node_modules/.modules.yaml
+# 的 storeDir 指向它），未忽略时 IDE 的 git status -uall 会展开 8 万+ 文件
+/.pnpm-store
 /.pnp
 .pnp.js
 .yarn/install-state.gz
