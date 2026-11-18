@@ -159,6 +159,7 @@ interface AnnotationRangeEditorProps {
   noteAutoTurnPoint: (point: Point | null) => void;
   cancelAutoTurn: () => void;
   onAutoTurn: (cb: () => void) => () => void;
+  noteRangeEditDrag: (dragging: boolean) => void;
 }
 
 const AnnotationRangeEditor: React.FC<AnnotationRangeEditorProps> = ({
@@ -174,6 +175,7 @@ const AnnotationRangeEditor: React.FC<AnnotationRangeEditorProps> = ({
   noteAutoTurnPoint,
   cancelAutoTurn,
   onAutoTurn,
+  noteRangeEditDrag,
 }) => {
   const { appService } = useEnv();
   const { settings } = useSettingsStore();
@@ -184,6 +186,11 @@ const AnnotationRangeEditor: React.FC<AnnotationRangeEditorProps> = ({
   const einkFgColor = isDarkMode ? '#ffffff' : '#000000';
   const { handlePositions, getHandlePositionsFromRange, applyAnnotationRange } =
     useAnnotationEditor({ bookKey, annotation, selection, getAnnotationText, setSelection });
+
+  // A handle drag in flight must survive the corner-dwell auto page turn: the
+  // turn clears the section's DOM selection, and without this flag that report
+  // dismisses the editor mid-drag (useTextSelector).
+  useEffect(() => () => noteRangeEditDrag(false), [noteRangeEditDrag]);
 
   const handleColorHex = getHighlightColorHex(settings, handleColor) ?? '#FFFF00';
   const draggingRef = useRef<'start' | 'end' | null>(null);
@@ -257,28 +264,39 @@ const AnnotationRangeEditor: React.FC<AnnotationRangeEditorProps> = ({
     [selection.index, isVertical, applyAnnotationRange, noteAutoTurnPoint, viewSettings?.scrolled],
   );
 
-  // Rebuild from the held handle position after an auto page-turn so the edited
-  // range extends onto the new page without waiting for the next move.
+  // After an auto page-turn the paginator scrolls new columns under the held
+  // point while the iframe keeps its window rect, so the doc-anchored rebuild
+  // would map the stale point back into the old, now off-screen columns —
+  // selecting whole pages and parking the handles out of view. Park the handle
+  // at the pointer instead and let the next live move rebuild the range from
+  // coordinates the user is actually pointing at on the new page.
   const subscribeAutoTurnReemit = useCallback(() => {
     autoTurnUnsubRef.current?.();
     autoTurnUnsubRef.current = onAutoTurn(() => {
       const point = draggingRef.current === 'start' ? startRef.current : endRef.current;
-      updateFromDraggedPoint(point);
+      if (draggingRef.current === 'start') {
+        setCurrentStart(point);
+        startRef.current = point;
+      } else {
+        setCurrentEnd(point);
+        endRef.current = point;
+      }
     });
-  }, [onAutoTurn, updateFromDraggedPoint]);
+  }, [onAutoTurn]);
 
   const handleStartDragStart = useCallback(
     (pointerType: string) => {
       const base = lastBuiltRef.current?.range ?? selection.range;
       fixedAnchorRef.current = { node: base.endContainer, offset: base.endOffset };
       draggingRef.current = 'start';
+      noteRangeEditDrag(true);
       dragPointerTypeRef.current = pointerType;
       setDraggingHandle('start');
       setLoupePoint({ ...startRef.current });
       subscribeAutoTurnReemit();
       onStartEdit();
     },
-    [selection, onStartEdit, subscribeAutoTurnReemit],
+    [selection, onStartEdit, subscribeAutoTurnReemit, noteRangeEditDrag],
   );
 
   const handleEndDragStart = useCallback(
@@ -286,13 +304,14 @@ const AnnotationRangeEditor: React.FC<AnnotationRangeEditorProps> = ({
       const base = lastBuiltRef.current?.range ?? selection.range;
       fixedAnchorRef.current = { node: base.startContainer, offset: base.startOffset };
       draggingRef.current = 'end';
+      noteRangeEditDrag(true);
       dragPointerTypeRef.current = pointerType;
       setDraggingHandle('end');
       setLoupePoint({ ...endRef.current });
       subscribeAutoTurnReemit();
       onStartEdit();
     },
-    [selection, onStartEdit, subscribeAutoTurnReemit],
+    [selection, onStartEdit, subscribeAutoTurnReemit, noteRangeEditDrag],
   );
 
   const handleStartDrag = useCallback(
@@ -317,6 +336,7 @@ const AnnotationRangeEditor: React.FC<AnnotationRangeEditorProps> = ({
 
   const handleDragEnd = useCallback(() => {
     draggingRef.current = null;
+    noteRangeEditDrag(false);
     setDraggingHandle(null);
     setLoupePoint(null);
     cancelAutoTurn();
@@ -326,7 +346,7 @@ const AnnotationRangeEditor: React.FC<AnnotationRangeEditorProps> = ({
     if (last) {
       applyAnnotationRange(last.range, last.index, isVertical, false);
     }
-  }, [isVertical, applyAnnotationRange, cancelAutoTurn]);
+  }, [isVertical, applyAnnotationRange, cancelAutoTurn, noteRangeEditDrag]);
 
   if (currentStart.x === 0 && currentStart.y === 0) {
     return null;

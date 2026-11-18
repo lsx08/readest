@@ -79,6 +79,7 @@ import { transformContent } from '@/services/transformService';
 import {
   buildTTSSentenceHighlight,
   drawAnnotationOverlay,
+  flushStaleOverlayRemovals,
   mergeRestyledAnnotation,
   removeBookNoteOverlays,
   removeEmptyAnnotationPlaceholder,
@@ -155,6 +156,7 @@ const PositionFollowers: React.FC<{
   translationEpoch: number;
 }> = ({ bookKey, annotationIndex, translationEpoch }) => {
   const getView = useReaderStore((s) => s.getView);
+  const getConfig = useBookDataStore((s) => s.getConfig);
   const progress = useBookProgress(bookKey);
   useBookOrbitNotesSync(bookKey);
   useGrimmoryNotesSync(bookKey);
@@ -172,9 +174,17 @@ const PositionFollowers: React.FC<{
     const { annotations, notes } = selectLocationAnnotations(annotationIndex, location);
 
     try {
-      Promise.all(annotations.map((annotation) => view?.addAnnotation(annotation)));
-      Promise.all(
-        notes.map((note) => view?.addAnnotation({ ...note, value: `${NOTE_PREFIX}${note.cfi}` })),
+      const redrawn = Promise.all([
+        ...annotations.map((annotation) => view?.addAnnotation(annotation)),
+        ...notes.map((note) =>
+          view?.addAnnotation({ ...note, value: `${NOTE_PREFIX}${note.cfi}` }),
+        ),
+      ]);
+      // A stale annotationIndex can re-add overlays for records that were just
+      // deleted or moved; retry those teardowns right after the redraw so
+      // ghosts die on the same page turn instead of surviving until reopen.
+      void redrawn.then(() =>
+        flushStaleOverlayRemovals(view ?? null, () => getConfig(bookKey)?.booknotes ?? []),
       );
       // Fan-out for any annotation flagged `global`. Semantics is
       // book-wide, so we don't filter by `location` here: every note
@@ -581,6 +591,14 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     [],
   );
 
+  // True while a range-editor handle drag holds the pointer: the corner-dwell
+  // auto page turn (#1354) recycles the section document mid-drag and its
+  // cleared-selection report must not dismiss the editor (useTextSelector).
+  const rangeEditDraggingRef = useRef(false);
+  const noteRangeEditDrag = useCallback((dragging: boolean) => {
+    rangeEditDraggingRef.current = dragging;
+  }, []);
+
   const {
     isTextSelected,
     isInstantAnnotating,
@@ -616,6 +634,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     setExternalDragPoint,
     getAnnotationText,
     handleDismissPopup,
+    () => rangeEditDraggingRef.current,
   );
 
   const handleDismissPopupAndSelection = () => {
@@ -874,6 +893,10 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
         }
       });
 
+    // The section just became reachable again: retry teardowns that missed it
+    // while it was cached off-screen (see flushStaleOverlayRemovals).
+    flushStaleOverlayRemovals(view ?? null, () => booknotes);
+
     // 2. Fan out every `global` annotation in this newly-rendered
     //    section, regardless of which section originally anchored it.
     //    `expandGlobalAnnotation` already skips the home anchor when the
@@ -969,6 +992,10 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     lastRelocateCfiRef.current = cfi;
     if (!moved) return;
     if (isTextSelected.current || isInstantAnnotating.current) return;
+    // A range-editor handle drag rides the corner-dwell auto turn (#1354) onto
+    // the next page: this relocate must not dismiss the editor mid-drag, or the
+    // handles, the drag state and the pointerup commit are lost with it.
+    if (rangeEditDraggingRef.current) return;
     handleDismissPopup();
   };
 
@@ -1738,7 +1765,9 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
         if (update) {
           // Tear down the original highlight and its global fan-outs before
           // redrawing the new style/color. Keep the note bubble at its anchor.
-          views.forEach((view) => view?.addAnnotation(existing, true));
+          // Stashing the cfi keeps the teardown retrying across page turns in
+          // case the owning section is cached off-screen right now.
+          views.forEach((view) => removeBookNoteOverlays(view, existing, { keepNote: true }));
           if (existing.global) {
             views.forEach((view) => removeGlobalAnnotationOverlays(view, existing));
           }
@@ -2902,6 +2931,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
             noteAutoTurnPoint={noteAutoTurnPoint}
             cancelAutoTurn={cancelAutoTurn}
             onAutoTurn={onAutoTurn}
+            noteRangeEditDrag={noteRangeEditDrag}
           />
         )}
       {editingAnnotation && editingAnnotation.color && selection && !overlaySurfaceOpen && (
@@ -2921,6 +2951,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
           noteAutoTurnPoint={noteAutoTurnPoint}
           cancelAutoTurn={cancelAutoTurn}
           onAutoTurn={onAutoTurn}
+          noteRangeEditDrag={noteRangeEditDrag}
         />
       )}
       {quoteCard && (

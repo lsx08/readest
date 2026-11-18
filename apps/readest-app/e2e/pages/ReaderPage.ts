@@ -146,6 +146,9 @@ export class ReaderPage extends BasePage {
     await this.openSidebar();
     await this.sidebar.locator('[aria-label="TOC"]').click();
     await this.tocItems.nth(index).click();
+    // Let the navigation settle: selecting text during the turn animation
+    // races the annotator's pointerup handling and the popup never appears.
+    await this.page.waitForTimeout(500);
   }
 
   // --- in-book search ---
@@ -415,7 +418,7 @@ export class ReaderPage extends BasePage {
       selection?.addRange(range);
 
       const rect = range.getClientRects()[0] ?? range.getBoundingClientRect();
-      document.dispatchEvent(
+      document.body.dispatchEvent(
         new PointerEvent('pointerup', {
           clientX: rect.left + Math.min(20, rect.width / 2),
           clientY: rect.top + rect.height / 2,
@@ -518,7 +521,7 @@ export class ReaderPage extends BasePage {
       const box = path.getBBox();
       const doc = path.ownerSVGElement?.parentElement?.querySelector('iframe')?.contentDocument;
       if (!doc) throw new Error('highlight overlay has no section document');
-      doc.dispatchEvent(
+      doc.body.dispatchEvent(
         new MouseEvent('click', { clientX: box.x + 4, clientY: box.y + 4, bubbles: true }),
       );
     });

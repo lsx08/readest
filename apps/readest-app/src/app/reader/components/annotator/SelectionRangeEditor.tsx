@@ -28,6 +28,7 @@ interface SelectionRangeEditorProps {
   noteAutoTurnPoint: (point: Point | null) => void;
   cancelAutoTurn: () => void;
   onAutoTurn: (cb: () => void) => () => void;
+  noteRangeEditDrag: (dragging: boolean) => void;
 }
 
 // The outer ends of a (possibly cross-page, #5809) selection as DOM-anchored
@@ -69,6 +70,7 @@ const SelectionRangeEditor: React.FC<SelectionRangeEditorProps> = ({
   noteAutoTurnPoint,
   cancelAutoTurn,
   onAutoTurn,
+  noteRangeEditDrag,
 }) => {
   const { appService } = useEnv();
   const { settings } = useSettingsStore();
@@ -130,33 +132,48 @@ const SelectionRangeEditor: React.FC<SelectionRangeEditorProps> = ({
     [onDragTo, noteAutoTurnPoint, viewSettings?.scrolled, isVertical],
   );
 
-  // Rebuild the range from the held handle position after an auto page-turn, so
-  // the selection extends onto the new page without waiting for the next move.
+  // After an auto page-turn the paginator scrolls new columns under the held
+  // point while the iframe keeps its window rect, so rebuilding from the stale
+  // point maps back into the old, off-screen columns. Park the handle at the
+  // pointer and let the next live move rebuild from real coordinates.
   const subscribeAutoTurnReemit = useCallback(() => {
     autoTurnUnsubRef.current?.();
     autoTurnUnsubRef.current = onAutoTurn(() => {
       const point = draggingRef.current === 'start' ? startRef.current : endRef.current;
-      updateFromDraggedPoint(point);
+      if (draggingRef.current === 'start') {
+        setCurrentStart(point);
+        startRef.current = point;
+      } else {
+        setCurrentEnd(point);
+        endRef.current = point;
+      }
     });
-  }, [onAutoTurn, updateFromDraggedPoint]);
+  }, [onAutoTurn]);
+
+  // A handle drag in flight must survive the corner-dwell auto page turn: the
+  // turn clears the section's DOM selection, and without this flag that report
+  // dismisses the editor mid-drag (useTextSelector).
+  useEffect(() => () => noteRangeEditDrag(false), [noteRangeEditDrag]);
 
   const handleStartDragStart = useCallback(() => {
     fixedAnchorRef.current = (boundsRef.current ?? boundsOfSelection(selection))?.end ?? null;
     draggingRef.current = 'start';
+    noteRangeEditDrag(true);
     setDraggingHandle('start');
     setLoupePoint({ ...startRef.current });
     subscribeAutoTurnReemit();
     onStartDrag();
-  }, [selection, onStartDrag, subscribeAutoTurnReemit]);
+  }, [selection, onStartDrag, subscribeAutoTurnReemit, noteRangeEditDrag]);
 
   const handleEndDragStart = useCallback(() => {
     fixedAnchorRef.current = (boundsRef.current ?? boundsOfSelection(selection))?.start ?? null;
     draggingRef.current = 'end';
+    noteRangeEditDrag(true);
     setDraggingHandle('end');
     setLoupePoint({ ...endRef.current });
     subscribeAutoTurnReemit();
     onStartDrag();
-  }, [selection, onStartDrag, subscribeAutoTurnReemit]);
+  }, [selection, onStartDrag, subscribeAutoTurnReemit, noteRangeEditDrag]);
 
   const handleStartDrag = useCallback(
     (point: Point) => {
@@ -183,12 +200,13 @@ const SelectionRangeEditor: React.FC<SelectionRangeEditorProps> = ({
     const point = activeHandle === 'start' ? startRef.current : endRef.current;
     updateFromDraggedPoint(point, true, activeHandle ?? undefined);
     draggingRef.current = null;
+    noteRangeEditDrag(false);
     setDraggingHandle(null);
     setLoupePoint(null);
     cancelAutoTurn();
     autoTurnUnsubRef.current?.();
     autoTurnUnsubRef.current = null;
-  }, [updateFromDraggedPoint, cancelAutoTurn]);
+  }, [updateFromDraggedPoint, cancelAutoTurn, noteRangeEditDrag]);
 
   if (currentStart.x === 0 && currentStart.y === 0) {
     return null;

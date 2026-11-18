@@ -77,6 +77,7 @@ export const useTextSelector = (
   setExternalDragPoint: React.Dispatch<React.SetStateAction<Point | null>>,
   getAnnotationText: (range: Range) => Promise<string>,
   handleDismissPopup: () => void,
+  isRangeEditDragging: () => boolean = () => false,
 ) => {
   const { appService } = useEnv();
   const { getView, getViewSettings, getProgress } = useReaderStore();
@@ -1326,6 +1327,12 @@ export const useTextSelector = (
       }
       makeSelection(sel, index, false, false, null, touchWordGesture);
     } else {
+      // A range-editor handle drag outlives the corner-dwell auto page turn
+      // (#1354): the turn recycles the section document and clears its DOM
+      // selection, and that cleared report must not dismiss the editor mid-
+      // drag — losing it drops the handles, the drag state and the pointerup
+      // commit, which strands preview overlays the delete can't reach.
+      if (isRangeEditDragging()) return;
       // Selection cleared (e.g. clicking outside the selection).
       // Dismiss immediately on all platforms.
       navigatedSelectionRef.current = false;

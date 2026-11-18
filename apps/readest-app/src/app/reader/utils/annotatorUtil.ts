@@ -238,6 +238,67 @@ export function buildRangeFromPoints(
   return null;
 }
 
+// Overlay keys whose teardown may not have reached their section: foliate
+// resolves a CFI against the *rendered* contents only, so a section that is
+// cached-but-off-screen keeps its overlay (and a stale relocate redraw can
+// even re-add it). Callers stash every key they tear down here, and
+// flushPendingOverlayRemovals retries them after each redraw pass until the
+// owning section is rendered again — otherwise ghosts survive until the book
+// is reopened.
+const pendingOverlayRemovals = new WeakMap<FoliateView, Set<string>>();
+const MAX_PENDING_OVERLAY_REMOVALS = 256;
+
+function stashOverlayRemoval(view: FoliateView, value: string): void {
+  let set = pendingOverlayRemovals.get(view);
+  if (!set) {
+    set = new Set();
+    pendingOverlayRemovals.set(view, set);
+  }
+  if (!set.has(value) && set.size >= MAX_PENDING_OVERLAY_REMOVALS) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(value);
+}
+
+/**
+ * Retry stashed teardowns for values no longer backed by a live annotation.
+ * Live values are dropped from the stash so a highlight the user recreated
+ * at the same CFI is never torn down. `getBooknotes` is re-read on every
+ * pass, including the short retries below: an in-flight redraw scheduled from
+ * a stale index can re-add a key *after* the commit tore it down, so a single
+ * synchronous sweep is not enough. Entries whose section is still not
+ * rendered stay stashed for the next flush (page turn / section load).
+ */
+export function flushStaleOverlayRemovals(
+  view: FoliateView | null,
+  getBooknotes: () => BookNote[],
+  retriesLeft = 2,
+): void {
+  if (!view) return;
+  const set = pendingOverlayRemovals.get(view);
+  if (!set || set.size === 0) return;
+  const live = new Set<string>();
+  for (const b of getBooknotes()) {
+    if (b.type !== 'annotation' || b.deletedAt || !b.cfi) continue;
+    live.add(b.cfi);
+    if (b.note?.trim()) live.add(`${NOTE_PREFIX}${b.cfi}`);
+  }
+  let retried = false;
+  for (const value of Array.from(set)) {
+    if (live.has(value)) {
+      // Live again: the redraw owns this key from now on, stop chasing it.
+      set.delete(value);
+      continue;
+    }
+    void view.addAnnotation({ type: 'annotation', value } as BookNote, true);
+    retried = true;
+  }
+  if (retried && retriesLeft > 0) {
+    setTimeout(() => flushStaleOverlayRemovals(view, getBooknotes, retriesLeft - 1), 300);
+  }
+}
+
 /**
  * Remove any overlays drawn for a BookNote from the given view.
  *
@@ -248,16 +309,24 @@ export function buildRangeFromPoints(
  * The set of overlays drawn is defined by the progress-sync effect in
  * Annotator.tsx, and this helper mirrors those filters so that deleting
  * an annotation from the sidebar clears every overlay that was drawn
- * for it, not just the note bubble.
+ * for it, not just the note bubble. Teardowns that cannot reach their
+ * section right now are stashed for `flushPendingOverlayRemovals`.
  */
-export function removeBookNoteOverlays(view: FoliateView | null, note: BookNote): void {
+export function removeBookNoteOverlays(
+  view: FoliateView | null,
+  note: BookNote,
+  options?: { keepNote?: boolean },
+): void {
   if (!view) return;
   if (note.type !== 'annotation') return;
   if (note.style) {
     view.addAnnotation({ ...note, value: note.cfi }, true);
+    stashOverlayRemoval(view, note.cfi);
   }
-  if (note.note && note.note.trim().length > 0) {
-    view.addAnnotation({ ...note, value: `${NOTE_PREFIX}${note.cfi}` }, true);
+  if (!options?.keepNote && note.note && note.note.trim().length > 0) {
+    const value = `${NOTE_PREFIX}${note.cfi}`;
+    view.addAnnotation({ ...note, value }, true);
+    stashOverlayRemoval(view, value);
   }
   if (note.global) removeGlobalAnnotationOverlays(view, note);
 }
