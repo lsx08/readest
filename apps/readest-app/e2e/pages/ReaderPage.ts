@@ -524,6 +524,13 @@ export class ReaderPage extends BasePage {
       doc.body.dispatchEvent(
         new MouseEvent('click', { clientX: box.x + 4, clientY: box.y + 4, bubbles: true }),
       );
+
+      // [2026年 11 月 18 日]官方修订的
+      // Dispatch on the text there: the reader's click handlers expect an element target.
+      // const [x, y] = [box.x + 4, box.y + 4];
+      // (doc.elementFromPoint(x, y) ?? doc).dispatchEvent(
+      //   new MouseEvent('click', { clientX: x, clientY: y, bubbles: true }),
+      // );
     });
   }
 
