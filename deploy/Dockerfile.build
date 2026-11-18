@@ -1,0 +1,191 @@
+# Readest Android 构建运行环境
+# 基于 readest-android-base 镜像，用于运行时构建
+
+ARG BASE_IMAGE=readest-android-base:latest
+FROM ${BASE_IMAGE}
+
+LABEL maintainer="readest-custom-build"
+LABEL description="Runtime environment for building Readest Android APK"
+
+# 设置环境变量，避免 pnpm 交互式提示
+ENV CI=true
+ENV FORCE_COLOR=0
+
+# 设置工作目录为项目根目录
+WORKDIR /workspace
+
+# 创建构建脚本
+COPY <<'EOF' /usr/local/bin/build-android.sh
+#!/bin/bash
+set -e
+
+# 设置非交互式环境
+export CI=true
+export FORCE_COLOR=0
+
+# 参数
+BUILD_TYPE=${BUILD_TYPE:-debug}
+ANDROID_ARGS=${ANDROID_ARGS:--t aarch64}
+
+echo "=== Readest Android Build ==="
+echo "Build Type: $BUILD_TYPE"
+echo "Android Args: $ANDROID_ARGS"
+echo "Working Directory: $(pwd)"
+echo ""
+
+# 检查 package.json
+if [ ! -f "/workspace/package.json" ]; then
+    echo "Error: package.json not found in /workspace"
+    echo "Workspace contents:"
+    ls -la /workspace/
+    exit 1
+fi
+
+echo "✓ Found package.json"
+echo ""
+
+# 进入 app 目录
+echo "Step 1: Entering app directory..."
+cd /workspace/apps/readest-app
+
+if [ ! -f "package.json" ]; then
+    echo "Error: apps/readest-app/package.json not found"
+    exit 1
+fi
+
+echo "✓ Found apps/readest-app/package.json"
+echo ""
+
+# 检查 node_modules
+if [ ! -d "/workspace/node_modules" ]; then
+    echo "Warning: node_modules not found, installing dependencies..."
+    cd /workspace
+    pnpm install --no-frozen-lockfile
+    cd /workspace/apps/readest-app
+else
+    echo "✓ node_modules exists, skipping install"
+fi
+echo ""
+
+# 创建 .env.local（如果不存在）
+echo "Step 2: Checking .env.local..."
+if [ ! -f ".env.local" ]; then
+    echo "Creating .env.local..."
+    echo "NEXT_PUBLIC_APP_PLATFORM=tauri" > .env.local
+    echo "✓ Created .env.local"
+else
+    echo "✓ .env.local already exists"
+fi
+echo ""
+
+# 初始化 Android 项目（强制重新初始化）
+echo "Step 3: Initializing Tauri Android..."
+
+# 检查是否有部分生成的文件但不完整
+ANDROID_DIR="src-tauri/gen/android"
+if [ -d "$ANDROID_DIR" ]; then
+    # 检查关键文件是否存在
+    if [ ! -f "$ANDROID_DIR/settings.gradle" ] && [ ! -f "$ANDROID_DIR/settings.gradle.kts" ]; then
+        echo "⚠ Android directory exists but incomplete, removing..."
+        rm -rf "$ANDROID_DIR"
+    else
+        echo "✓ Android project already initialized"
+    fi
+fi
+
+if [ ! -d "$ANDROID_DIR" ] || [ ! -f "$ANDROID_DIR/settings.gradle" ]; then
+    echo "Running: pnpm tauri android init"
+    pnpm tauri android init
+
+    # 验证初始化结果
+    if [ ! -f "$ANDROID_DIR/settings.gradle" ] && [ ! -f "$ANDROID_DIR/settings.gradle.kts" ]; then
+        echo "❌ Error: Android initialization failed - settings.gradle not found"
+        echo "Directory contents:"
+        ls -la "$ANDROID_DIR" || echo "Directory does not exist"
+        exit 1
+    fi
+
+    echo "✓ Android project initialized successfully"
+    NEED_ICON_AND_RESTORE=1
+fi
+
+# 生成图标 + 恢复仓库跟踪的定制文件，两个坑都在这里堵：
+# 1) `tauri android init` 用 Tauri 原版模板覆盖 gen/android 中被跟踪的定制文件
+#    （app/build.gradle.kts 的 missingDimensionStrategy、AndroidManifest.xml、
+#    MainActivity.kt、themes.xml、ic_launcher.xml 等）。不恢复的话 :app 无法解析
+#    tauri-plugin-native-bridge 的 store/pen flavor 维度，Gradle 报 variant ambiguity。
+# 2) res/values/ic_launcher_background.xml 只由 `tauri icon` 生成，init 不会产出
+#    （src-tauri/icons/android 里没有它）。缺了这个文件，aapt 在链接被跟踪的
+#    ic_launcher.xml 时报 "resource color/ic_launcher_background not found"。
+# 顺序与 .github/workflows/release.yml 一致：先 icon（会覆写被跟踪的资源），再恢复。
+# 恢复按路径精确指定，不用 CI 的 `git checkout .`：宿主仓库可能带有与本次构建无关
+# 的本地修改，不能一并丢弃。
+ICON_COLOR_FILE="$ANDROID_DIR/app/src/main/res/values/ic_launcher_background.xml"
+
+if [ "$NEED_ICON_AND_RESTORE" = "1" ] || [ ! -f "$ICON_COLOR_FILE" ]; then
+    echo "Running: pnpm tauri icon"
+    pnpm tauri icon ../../data/icons/readest-book.png
+
+    echo "Running: restore tracked customizations"
+    git -C /workspace -c safe.directory='*' checkout -- \
+        apps/readest-app/src-tauri/gen/android \
+        apps/readest-app/src-tauri/icons
+
+    echo "✓ Icons generated and tracked customizations restored"
+fi
+echo ""
+
+# 构建 APK
+echo "Step 4: Building Android APK..."
+echo "This may take 10-30 minutes, please wait..."
+echo "Command: pnpm tauri android build $ANDROID_ARGS $([ "$BUILD_TYPE" != "release" ] && echo "--debug")"
+echo ""
+
+if [ "$BUILD_TYPE" = "release" ]; then
+    pnpm tauri android build $ANDROID_ARGS
+else
+    pnpm tauri android build --debug $ANDROID_ARGS
+fi
+
+echo ""
+echo "✓ Build completed"
+echo ""
+
+# 复制 APK 到输出目录
+echo "Step 5: Copying APK to output directory..."
+
+if [ "$BUILD_TYPE" = "release" ]; then
+    APK_PATH="src-tauri/gen/android/app/build/outputs/apk/universal/release"
+else
+    APK_PATH="src-tauri/gen/android/app/build/outputs/apk/universal/debug"
+fi
+
+if [ -d "/output" ]; then
+    echo "Looking for APK in: $APK_PATH"
+    if ls $APK_PATH/*.apk 1> /dev/null 2>&1; then
+        cp $APK_PATH/*.apk /output/
+        echo ""
+        echo "✅ APK copied to /output/"
+        echo ""
+        ls -lh /output/*.apk
+    else
+        echo ""
+        echo "⚠️  APK not found in expected location, searching..."
+        find src-tauri/gen/android -name "*.apk" -type f
+        find src-tauri/gen/android -name "*.apk" -type f -exec cp {} /output/ \;
+        ls -lh /output/*.apk 2>/dev/null || echo "❌ No APK files found"
+    fi
+else
+    echo "⚠️  /output directory not mounted!"
+    echo "APK should be in: $APK_PATH"
+    ls -lh $APK_PATH/*.apk 2>/dev/null || echo "No APK files found"
+fi
+
+echo ""
+echo "=== Build Complete ==="
+EOF
+
+RUN chmod +x /usr/local/bin/build-android.sh
+
+# 默认命令：执行构建脚本
+CMD ["/usr/local/bin/build-android.sh"]

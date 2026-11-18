@@ -1,0 +1,150 @@
+FROM ubuntu:22.04
+
+LABEL maintainer="readest-custom-build"
+LABEL description="Base image for building Readest Android APK with China mirrors"
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV TZ=Asia/Shanghai
+
+# ========== 1. 先用 HTTP 安装证书，再切 HTTPS ==========
+RUN sed -i 's|http://archive.ubuntu.com|http://mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list \
+    && sed -i 's|http://security.ubuntu.com|http://mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN sed -i 's|http://mirrors.tuna.tsinghua.edu.cn|https://mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    wget \
+    git \
+    build-essential \
+    pkg-config \
+    libssl-dev \
+    unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openjdk-17-jdk \
+    && rm -rf /var/lib/apt/lists/*
+
+# ========== 2. Node.js 24 + npm 淘宝源 ==========
+RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
+    && apt-get install -y nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN node --version && npm --version
+RUN npm config set registry https://registry.npmmirror.com
+RUN npm install -g pnpm@latest
+RUN pnpm config set registry https://registry.npmmirror.com
+RUN pnpm --version
+
+# ========== 3. Rust 使用字节跳动 RsProxy 镜像 ==========
+ENV RUSTUP_DIST_SERVER=https://rsproxy.cn
+ENV RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://rsproxy.cn/rustup-init.sh | sh -s -- -y \
+    --default-toolchain stable \
+    --profile minimal
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+RUN rustc --version && cargo --version
+
+RUN mkdir -p /root/.cargo \
+    && cat > /root/.cargo/config.toml << 'EOF'
+[source.crates-io]
+replace-with = 'rsproxy-sparse'
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[registries.rsproxy-sparse]
+index = "sparse+https://rsproxy.cn/index/"
+
+[net]
+git-fetch-with-cli = true
+EOF
+
+RUN rustup target add \
+    aarch64-linux-android \
+    armv7-linux-androideabi \
+    i686-linux-android \
+    x86_64-linux-android
+
+# ========== 4. Android SDK 环境变量 ==========
+ENV ANDROID_HOME=/opt/android-sdk
+ENV NDK_HOME=/opt/android-sdk/ndk/28.0.12674087
+ENV PATH="${PATH}:${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools"
+
+# ========== 5. 下载 Android Command Line Tools ==========
+WORKDIR /tmp
+RUN curl -o cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip \
+    && mkdir -p $ANDROID_HOME/cmdline-tools \
+    && unzip cmdtools.zip -d $ANDROID_HOME/cmdline-tools \
+    && mv $ANDROID_HOME/cmdline-tools/cmdline-tools $ANDROID_HOME/cmdline-tools/latest \
+    && rm cmdtools.zip
+
+RUN yes | sdkmanager --licenses || true
+
+RUN sdkmanager --verbose \
+    "platform-tools" \
+    "platforms;android-35" \
+    "build-tools;35.0.0" \
+    "ndk;28.0.12674087"
+
+RUN sdkmanager --list | grep "ndk;28.0.12674087"
+
+# ========== 6. 安装 Gradle ==========
+ENV GRADLE_VERSION=8.12.1
+ENV GRADLE_HOME=/opt/gradle
+
+# 使用 -L 跟随重定向，并增加超时时间
+RUN curl -L -o gradle.zip --connect-timeout 30 --max-time 600 \
+    https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip \
+    && unzip gradle.zip -d /opt \
+    && mv /opt/gradle-${GRADLE_VERSION} $GRADLE_HOME \
+    && rm gradle.zip
+
+ENV PATH="${PATH}:${GRADLE_HOME}/bin"
+
+# 配置 Gradle 使用阿里云镜像
+RUN mkdir -p /root/.gradle \
+    && cat > /root/.gradle/init.gradle << 'EOF'
+allprojects {
+    repositories {
+        maven { url 'https://maven.aliyun.com/repository/public' }
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/jcenter' }
+        google()
+        mavenCentral()
+    }
+    buildscript {
+        repositories {
+            maven { url 'https://maven.aliyun.com/repository/public' }
+            maven { url 'https://maven.aliyun.com/repository/google' }
+            maven { url 'https://maven.aliyun.com/repository/jcenter' }
+            google()
+            mavenCentral()
+        }
+    }
+}
+EOF
+
+RUN gradle --version
+
+WORKDIR /workspace
+
+RUN echo "=== Build Environment ===" && \
+    echo "OS: Ubuntu 22.04" && \
+    echo "Node: $(node --version)" && \
+    echo "pnpm: $(pnpm --version)" && \
+    echo "Rust: $(rustc --version)" && \
+    echo "Java: $(java -version 2>&1 | head -n 1)" && \
+    echo "Gradle: $(gradle --version | head -n 1)" && \
+    echo "Android SDK: ${ANDROID_HOME}" && \
+    echo "NDK: ${NDK_HOME}" && \
+    echo "======================="
+
+CMD ["/bin/bash"]
