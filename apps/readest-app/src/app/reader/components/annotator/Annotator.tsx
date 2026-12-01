@@ -863,7 +863,11 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     // run through the first page's wrapper, which goes dead once that page
     // unloads.
     const opts = { passive: false };
-    detail.doc?.addEventListener('touchstart', () => handleTouchStart(), opts);
+    detail.doc?.addEventListener(
+      'touchstart',
+      (ev: Event) => handleTouchStart(ev as TouchEvent),
+      opts,
+    );
     detail.doc?.addEventListener('touchmove', handleTouchmove, opts);
     // Bound to the section so a selectionchange deferred during the drag can
     // be processed (and the popup shown once) when the gesture ends.

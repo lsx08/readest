@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { FiCheck, FiCopy } from 'react-icons/fi';
 import Popup from '@/components/Popup';
 import { Position } from '@/utils/sel';
 import { useEnv } from '@/context/EnvContext';
@@ -18,6 +19,8 @@ import {
   isTranslatorAvailable,
 } from '@/services/translators';
 import Select from '@/components/Select';
+import { eventDispatcher } from '@/utils/event';
+import { writeTextToClipboard } from '@/utils/clipboard';
 
 const notSupportedLangs = [''];
 
@@ -28,6 +31,27 @@ const generateTranslatorLangs = () => {
 };
 
 const translatorLangs = generateTranslatorLangs();
+
+// Long-pressing the panes' text into the system clipboard is unreliable on the
+// mobile webviews (the popup root sits under the reader's `select-none`), so
+// each pane gets an explicit copy button going through the Tauri clipboard.
+const CopyButton: React.FC<{
+  label: string;
+  value: string;
+  copied: boolean;
+  onCopy: () => void;
+}> = ({ label, value, copied, onCopy }) => (
+  <button
+    type='button'
+    onClick={onCopy}
+    disabled={!value}
+    aria-label={label}
+    title={label}
+    className='eink-bordered shrink-0 rounded-sm p-1 text-base-content/70 transition-colors hover:bg-base-200 hover:text-base-content disabled:opacity-40'
+  >
+    {copied ? <FiCheck size={16} /> : <FiCopy size={16} />}
+  </button>
+);
 
 interface TranslatorPopupProps {
   bookKey: string;
@@ -74,6 +98,28 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
   // network error), shown under the generic message so a failure can be
   // diagnosed from the popup itself (#5823).
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
+  // Which pane was copied last; drives that button's transient checkmark.
+  const [copiedPane, setCopiedPane] = useState<'source' | 'target' | null>(null);
+
+  const handleCopy = useCallback(
+    (pane: 'source' | 'target', value: string) => {
+      if (!value) return;
+      void writeTextToClipboard(value);
+      setCopiedPane(pane);
+      eventDispatcher.dispatch('toast', {
+        type: 'info',
+        message: _('Copied to clipboard'),
+        className: 'whitespace-nowrap',
+        timeout: 2000,
+      });
+      window.setTimeout(
+        () => setCopiedPane((current) => (current === pane ? null : current)),
+        1500,
+      );
+    },
+    [_],
+  );
+
   const book = useBookDataStore((s) => s.getBookData(bookKey)?.book);
   const { translate, translator, translators } = useTranslator({
     provider,
@@ -184,7 +230,15 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
       >
         <div className='overflow-y-auto p-4 font-sans'>
           <div className='mb-2 flex items-center justify-between'>
-            <h1 className='text-sm font-medium'>{_('Original Text')}</h1>
+            <div className='flex items-center gap-2'>
+              <h1 className='text-sm font-medium'>{_('Original Text')}</h1>
+              <CopyButton
+                label={`${_('Copy')} — ${_('Original Text')}`}
+                value={text}
+                copied={copiedPane === 'source'}
+                onCopy={() => handleCopy('source', text)}
+              />
+            </div>
             <Select
               value={sourceLang}
               onChange={handleSourceLangChange}
@@ -212,7 +266,15 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
 
         <div className='overflow-y-auto p-4 font-sans'>
           <div className='mb-2 flex items-center justify-between'>
-            <h2 className='text-sm font-medium'>{_('Translated Text')}</h2>
+            <div className='flex items-center gap-2'>
+              <h2 className='text-sm font-medium'>{_('Translated Text')}</h2>
+              <CopyButton
+                label={`${_('Copy')} — ${_('Translated Text')}`}
+                value={translation ?? ''}
+                copied={copiedPane === 'target'}
+                onCopy={() => handleCopy('target', translation ?? '')}
+              />
+            </div>
             <Select
               value={targetLang}
               onChange={handleTargetLangChange}

@@ -931,6 +931,27 @@ export const hasTrailingHyphenRectPattern = (
   return false;
 };
 
+// How far from a paragraph's head these scans reach. The bug snaps the start
+// bound to a hyphen *before* the pressed word, so only the first lines matter —
+// and a glossary is one `<p>` hundreds of lines long, where walking every text
+// node costs a forced layout per node (a multi-second freeze on e-ink) on the
+// first selectionchange of every touch gesture.
+const HYPHEN_SCAN_NODES = 24;
+const HYPHEN_SCAN_CHARS = 2000;
+
+const hasSoftHyphenNearStart = (block: Element): boolean => {
+  const doc = block.ownerDocument;
+  const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  const at = (node: Node) => (node as Text).data.includes('­');
+  let scanned = 0;
+  let node: Node | null;
+  while ((node = walker.nextNode()) && scanned < HYPHEN_SCAN_CHARS) {
+    if (at(node)) return true;
+    scanned += (node as Text).data.length;
+  }
+  return false;
+};
+
 const blockHasGeneratedHyphens = (block: Element, vertical: boolean): boolean => {
   const doc = block.ownerDocument;
   const win = doc.defaultView;
@@ -938,9 +959,11 @@ const blockHasGeneratedHyphens = (block: Element, vertical: boolean): boolean =>
   const emPx = parseFloat(win.getComputedStyle(block).fontSize) || 16;
   const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
   const probe = doc.createRange();
+  let visited = 0;
   let node: Node | null;
-  while ((node = walker.nextNode())) {
+  while ((node = walker.nextNode()) && visited < HYPHEN_SCAN_NODES) {
     if (!(node as Text).data.trim()) continue;
+    visited++;
     let rects: RectLike[];
     try {
       probe.selectNodeContents(node);
@@ -960,13 +983,16 @@ export const isHyphenHandleBugProneRange = (range: Range, vertical = false): boo
   if (!block) return false;
   const win = block.ownerDocument.defaultView;
   if (!win) return false;
+  // Test the block start first: it is the cheapest and most selective gate, and
+  // it keeps a huge paragraph from having its text read for soft hyphens on a
+  // gesture that cannot be the bug anyway.
+  if (!isRangeStartAtBlockStart(range)) return false;
   const style = win.getComputedStyle(block);
   const mayHyphenate =
     style.getPropertyValue('hyphens') === 'auto' ||
     style.getPropertyValue('-webkit-hyphens') === 'auto' ||
-    (block.textContent ?? '').includes('­');
+    hasSoftHyphenNearStart(block);
   if (!mayHyphenate) return false;
-  if (!isRangeStartAtBlockStart(range)) return false;
   return blockHasGeneratedHyphens(block, vertical);
 };
 

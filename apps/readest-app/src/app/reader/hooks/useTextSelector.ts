@@ -182,7 +182,21 @@ export const useTextSelector = (
   // at the first selectionchange of a touch gesture, plus whether that initial
   // range is prone to the bug (starts at the first word of a hyphenated
   // paragraph). Evaluated once per gesture.
-  const gestureInitialRef = useRef<{ node: Node; offset: number; prone: boolean } | null>(null);
+  const gestureInitialRef = useRef<{
+    node: Node;
+    offset: number;
+    prone: boolean;
+    // The finger went down at the selection's start bound (a long-press drag)
+    // rather than at the bound being dragged (a handle drag).
+    pressBase: boolean;
+  } | null>(null);
+  // Where the finger actually went down, in the section document's own
+  // coordinates. The repair must not trust the anchor Blink reports, because
+  // the very bug being repaired corrupts it (and `prone` can miss it entirely
+  // when the paragraph's first word is not the block start).
+  const pressPosRef = useRef<{ doc: Document; x: number; y: number } | null>(null);
+  // The start bound resolved from `pressPosRef`, once per gesture.
+  const gestureStartRef = useRef<{ node: Node; offset: number } | null>(null);
   // While we mutate the DOM selection ourselves (handle suppression, custom
   // handle drags), selectionchange events are echoes of our own writes —
   // handleSelectionchange must ignore them. Cleared on a delay because
@@ -998,6 +1012,77 @@ export const useTextSelector = (
   // empty for one painted frame loses its touch-handle visibility, so the
   // broken native handles disappear (the app's own handles take over) while
   // the highlight stays.
+
+  // Whether a range's start bound sits strictly above `pos` in document order.
+  // Setting an end before the start collapses the probe (DOM spec), so a
+  // non-collapsed probe means the painted start precedes the press point. Cheap
+  // (no layout): safe to call on every dragged frame.
+  const rangeStartIsAbove = (
+    doc: Document,
+    range: Range,
+    pos: { node: Node; offset: number },
+  ): boolean => {
+    const probe = doc.createRange();
+    try {
+      probe.setStart(range.startContainer, range.startOffset);
+      probe.setEnd(pos.node, pos.offset);
+    } catch {
+      return false;
+    }
+    return !probe.collapsed;
+  };
+
+  // The gesture's start bound: the word under the press point, so a drag always
+  // begins where the finger went down rather than wherever Blink later claims
+  // the base is. Falls back to the caret at the press point (pressed between
+  // words) and then to the gesture-initial anchor (no press coordinates).
+  const gestureStartPoint = (
+    doc: Document,
+    initial: { node: Node; offset: number } | null,
+  ): { node: Node; offset: number } | null => {
+    const cached = gestureStartRef.current;
+    if (cached && cached.node.isConnected) return cached;
+    const press = pressPosRef.current;
+    let fromPoint: { node: Node; offset: number } | null = null;
+    if (press && press.doc === doc) {
+      const word = getWordRangeFromPoint(doc, press.x, press.y);
+      fromPoint = word
+        ? { node: word.startContainer, offset: word.startOffset }
+        : getCaretPointFromPoint(doc, press.x, press.y);
+    }
+    const start = fromPoint ?? initial;
+    gestureStartRef.current = start;
+    return start;
+  };
+
+  // Whether the finger went down at the selection's start bound, within a
+  // character or two (a long-press that then drags). Called once, on the first
+  // selectionchange of the gesture, when the range is still the engine's own.
+  // A handle drag presses on the bound it moves: on the end handle that sits a
+  // whole selection below the start, so the gesture is none of our business.
+  const pressAnchorsSelectionStart = (doc: Document, range: Range): boolean => {
+    const press = pressPosRef.current;
+    if (!press || press.doc !== doc) return false;
+    const word = getWordRangeFromPoint(doc, press.x, press.y);
+    const at = word
+      ? { node: word.startContainer, offset: word.startOffset }
+      : getCaretPointFromPoint(doc, press.x, press.y);
+    if (!at) return false;
+    gestureStartRef.current = at;
+    const gapTo = (from: { node: Node; offset: number }, to: { node: Node; offset: number }) => {
+      const probe = doc.createRange();
+      try {
+        probe.setStart(from.node, from.offset);
+        probe.setEnd(to.node, to.offset);
+      } catch {
+        return Number.POSITIVE_INFINITY;
+      }
+      return probe.toString().length;
+    };
+    const bound = { node: range.startContainer, offset: range.startOffset };
+    return rangeStartIsAbove(doc, range, at) ? gapTo(bound, at) <= 2 : gapTo(at, bound) <= 2;
+  };
+
   const sanitizedGestureRef = useRef(false);
   const sanitizeAndroidHyphenSelection = async (doc: Document, index: number) => {
     if (sanitizedGestureRef.current) return;
@@ -1009,27 +1094,51 @@ export const useTextSelector = (
     const initial = gestureInitialRef.current;
     if (!initial) return;
     const viewSettings = getViewSettings(bookKey);
+    const start = gestureStartPoint(doc, initial);
+    const liveRange = sel.getRangeAt(0);
+    // Move ONLY the start bound back onto the press point and leave Blink's
+    // extent alone: the engine tracks the finger correctly, and replacing both
+    // ends here is what made the highlight jump a line on release. A collapsed
+    // result means the finger never got below the press point, i.e. the user is
+    // genuinely selecting upward and the painted start is theirs.
+    const clampStart = (): Range | null => {
+      if (!start || !rangeStartIsAbove(doc, liveRange, start)) return null;
+      const fixed = liveRange.cloneRange();
+      try {
+        fixed.setStart(start.node, start.offset);
+      } catch {
+        return null;
+      }
+      return fixed.collapsed ? null : fixed;
+    };
+    const startOnly = initial.pressBase ? clampStart() : null;
     // The initial range is prone (long-press on the first word), or the
     // gesture dragged the selection start back onto a hyphenated paragraph
     // start (upward selection) — either way the painted start bound is bogus.
     const prone =
-      initial.prone || isHyphenHandleBugProneRange(sel.getRangeAt(0), viewSettings?.vertical);
+      initial.prone ||
+      !!startOnly ||
+      isHyphenHandleBugProneRange(liveRange, viewSettings?.vertical);
     if (!prone) return;
     sanitizedGestureRef.current = true;
-    let finalRange = sel.getRangeAt(0);
+    let finalRange = liveRange;
     if (initial.prone) {
-      // The corrupted drag can leave EITHER selection end at the bogus bound
-      // (base re-anchor or extent overshoot). The trustworthy facts are the
-      // gesture-initial anchor and the finger position (pointerPos, reset at
-      // touchstart and fed by native touchmove): rebuild between those when
-      // the gesture moved; otherwise fall back to the anchor-jump repair.
+      // The trustworthy facts are the press point and the finger position
+      // (pointerPos, reset at touchstart and fed by native touchmove). This
+      // shape can corrupt EITHER bound (base re-anchor or extent overshoot), so
+      // rebuild both ends from the finger; without a finger position fall back
+      // to the anchor-jump repair.
       const p = pointerPos.current;
       const localPoint = p ? toDocPoint(doc, p) : null;
-      const clamped = localPoint
-        ? rangeFromAnchorToPoint(doc, initial.node, initial.offset, localPoint.x, localPoint.y)
-        : null;
-      const repaired = clamped ?? repairJumpedSelectionRange(sel, initial.node, initial.offset);
+      const clamped =
+        start && localPoint
+          ? rangeFromAnchorToPoint(doc, start.node, start.offset, localPoint.x, localPoint.y)
+          : null;
+      const repaired =
+        clamped ?? (start ? repairJumpedSelectionRange(sel, start.node, start.offset) : null);
       if (repaired) finalRange = repaired;
+    } else if (startOnly) {
+      finalRange = startOnly;
     }
     guardProgrammaticSelection();
     sel.removeAllRanges();
@@ -1222,16 +1331,27 @@ export const useTextSelector = (
       }
     }
   };
-  const handleTouchStart = () => {
+  const handleTouchStart = (ev?: TouchEvent) => {
     lastPointerType.current = 'touch';
     isTouchStarted.current = true;
     beginSelectionDrag();
     pendingTouchSelection.current = false;
     gestureInitialRef.current = null;
     sanitizedGestureRef.current = false;
+    gestureStartRef.current = null;
     // Pointer positions are per-gesture: a stale point from a previous touch
     // must not steer this gesture's selection repair. Touch moves re-feed it.
     pointerPos.current = null;
+    // Captured from the DOM event so it is already in the document's own
+    // coordinates. Android's native-touch bridge re-calls this without an event
+    // for the same gesture, and a real touch always delivers the event, so only
+    // overwriting here keeps the press point alive until the release-time
+    // repair asks for it — whichever of the two listeners fires first.
+    const touch = ev?.touches?.[0];
+    const owner = (touch?.target as Node | null)?.ownerDocument ?? null;
+    if (touch && owner) {
+      pressPosRef.current = { doc: owner, x: touch.clientX, y: touch.clientY };
+    }
   };
   const handleTouchMove = (ev: TouchEvent) => {
     if (isInstantAnnotating.current) {
@@ -1317,10 +1437,12 @@ export const useTextSelector = (
     // whether it is prone to the hyphen bounds bug (#1553), before any
     // drag-extension can corrupt it.
     if (isAndroid && !gestureInitialRef.current && isValidSelection(sel) && sel.anchorNode) {
+      const range = sel.getRangeAt(0);
       gestureInitialRef.current = {
         node: sel.anchorNode,
         offset: sel.anchorOffset,
-        prone: isHyphenHandleBugProneRange(sel.getRangeAt(0), viewSettings?.vertical),
+        prone: isHyphenHandleBugProneRange(range, viewSettings?.vertical),
+        pressBase: pressAnchorsSelectionStart(doc, range),
       };
     }
 
